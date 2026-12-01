@@ -6,6 +6,10 @@ All notable changes to this crate are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0]
+
+Version bump to 0.2.0; no other changes since 0.1.3.
+
 ## [0.1.3]
 
 - Decoding is about 1.6× faster on real code (15.8 → 9.7 ns per instruction on ARM64
@@ -55,7 +59,8 @@ First release, generated from `AARCHMRS_OPENSOURCE_A_profile_FAT-2026-09`.
 - Operand support for all 4,429 encodings: base, FP, Advanced SIMD, SVE/SVE2 and
   SME/SME2.
 
-[Unreleased]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/KenSykes/decoderant-a64/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.0...v0.1.1
