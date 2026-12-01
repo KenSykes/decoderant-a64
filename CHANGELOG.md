@@ -6,6 +6,8 @@ All notable changes to this crate are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3]
+
 - Decoding is about 1.6× faster on real code (15.8 → 9.7 ns per instruction on ARM64
   Windows binaries, AMD Zen 5): a decode dispatch that classifies almost every word
   with two table lookups and one comparison, fewer branches that depend on the word,
@@ -53,7 +55,8 @@ First release, generated from `AARCHMRS_OPENSOURCE_A_profile_FAT-2026-09`.
 - Operand support for all 4,429 encodings: base, FP, Advanced SIMD, SVE/SVE2 and
   SME/SME2.
 
-[Unreleased]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/KenSykes/decoderant-a64/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/KenSykes/decoderant-a64/releases/tag/v0.1.0
