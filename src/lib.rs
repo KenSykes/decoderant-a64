@@ -56,7 +56,7 @@ extern crate std;
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-#[cfg(any(feature = "formatter", feature = "code_asm", test))]
+#[cfg(any(feature = "formatter", feature = "code_asm"))]
 mod alias;
 mod bits;
 #[cfg(feature = "code_asm")]

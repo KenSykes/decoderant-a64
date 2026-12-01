@@ -94,7 +94,7 @@ impl Default for Instruction {
 impl Instruction {
     /// Index + 1 of the preferred alias (0: none). Worked out when asked for, from
     /// the word and the features: decoding does not pay for it.
-    #[cfg(any(feature = "formatter", feature = "code_asm", test))]
+    #[cfg(any(feature = "formatter", feature = "code_asm"))]
     pub(crate) fn preferred_alias(&self) -> u8 {
         self.code
             .op_code()
