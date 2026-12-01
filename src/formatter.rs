@@ -143,6 +143,16 @@ impl Formatter {
 
     /// Formats `insn`; an invalid instruction is `.inst 0x...`.
     pub fn format(&self, insn: &Instruction, output: &mut dyn FormatterOutput) {
+        let alias = if self.options.preferred_aliases {
+            insn.preferred_alias()
+        } else {
+            0
+        };
+        self.format_as(insn, alias, output);
+    }
+
+    /// [`format`](Self::format) with the alias to use (its index + 1; 0: none).
+    fn format_as(&self, insn: &Instruction, alias: u8, output: &mut dyn FormatterOutput) {
         let mut o = Out {
             out: output,
             upper: self.options.uppercase,
@@ -158,8 +168,7 @@ impl Formatter {
         let mut suffix = desc::suffix(d.ops.unwrap_or(&[]), insn.word);
         // The alias's operands come from the word.
         let mut alias_ops = [Operand::NONE; MAX_OPERANDS];
-        if self.options.preferred_aliases
-            && let Some(al) = (insn.alias as usize).checked_sub(1).map(|a| &d.aliases[a])
+        if let Some(al) = (alias as usize).checked_sub(1).map(|a| &d.aliases[a])
             && let Some(descs) = al.ops
             && let Some(an) = desc::decode_ops(descs, insn.word, insn.pc, &mut alias_ops)
         {
@@ -621,7 +630,7 @@ impl FormatterOutput for Buf2<'_, '_> {
 mod tests {
     use crate::desc::Op;
     use crate::generated::tables::ENCODINGS;
-    use crate::{DecoderOptions, decode_word};
+    use crate::{DecoderOptions, Formatter, Instruction, decode_word};
 
     /// An alias with a label prints the instruction's absolute target, also after
     /// `set_pc` (the word's offset is then relative to the old PC). No such alias
@@ -639,14 +648,18 @@ mod tests {
                 if i.is_invalid() {
                     continue;
                 }
-                i.alias = k as u8 + 1;
-                let text = std::string::ToString::to_string(&i);
+                let forced = |i: &Instruction| {
+                    let mut s = std::string::String::new();
+                    Formatter::new().format_as(i, k as u8 + 1, &mut crate::FmtOutput(&mut s));
+                    s
+                };
+                let text = forced(&i);
                 assert!(
                     text.starts_with(&a.mnemonic.name().to_ascii_lowercase()),
                     "{text}"
                 );
                 i.set_pc(0x80_0000);
-                assert_eq!(std::string::ToString::to_string(&i), text, "{}", d.name);
+                assert_eq!(forced(&i), text, "{}", d.name);
                 n += 1;
             }
         }

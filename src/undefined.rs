@@ -148,6 +148,38 @@ fn check(r: Rule, pin: (u32, u32), w: u32) -> bool {
     }
 }
 
+/// The rule of the encoding at index `i` of `ENCODINGS` as one comparison, where it
+/// is one: a word of the encoding is UNDEFINED exactly when `word & mask != value`.
+/// `None` where the rule needs more.
+pub(crate) const fn comparison_at(i: usize) -> Option<(u32, u32)> {
+    let d = &ENCODINGS[i];
+    let (rule, pin) = RULES[i];
+    const ALWAYS_DEFINED: (u32, u32) = (0, 0);
+    // The `sf` rules depend on `sf`, which most of these encodings fix.
+    let sf_fixed = d.mask >> 31 == 1;
+    let sf32 = d.value >> 31 == 0;
+    let (mask32, value32) = match rule {
+        Rule::None => return Some(ALWAYS_DEFINED),
+        Rule::Sf32Bit15 => (1 << 15, 0),
+        Rule::Bitfield => (1 << 22 | 1 << 21 | 1 << 15, 0),
+        Rule::Sf32Bit22 => (1 << 22, 0),
+        Rule::Sf32NotBit15 => (1 << 15, 1 << 15),
+        Rule::Casp => return Some((1 << 16 | 1, 0)),
+        Rule::Sz => return Some((3 << 30, 0)),
+        Rule::Bit0 => return Some((1, 0)),
+        Rule::DotSize => return Some((3 << 22, 2 << 22)),
+        Rule::Pinned => return Some(pin),
+        Rule::Ld64b | Rule::Pair128 | Rule::Ext | Rule::Sysp | Rule::SveShift => return None,
+    };
+    if !sf_fixed {
+        None
+    } else if sf32 {
+        Some((mask32, value32))
+    } else {
+        Some(ALWAYS_DEFINED)
+    }
+}
+
 /// Whether `word` is UNDEFINED for the encoding even though it matches the
 /// encoding's pattern and conditions.
 pub(crate) fn undefined(d: &EncodingData, w: u32) -> bool {
@@ -164,7 +196,7 @@ pub(crate) fn undefined_at(i: usize, w: u32) -> bool {
 /// [`pinned`] for the encoding at index `i` of `ENCODINGS`.
 #[cfg(feature = "encoder")]
 #[inline]
-pub(crate) fn pinned_at(i: usize) -> (u32, u32) {
+pub(crate) const fn pinned_at(i: usize) -> (u32, u32) {
     RULES[i].1
 }
 
@@ -227,4 +259,25 @@ const fn any_eq(list: &[&str], s: &str) -> bool {
         i += 1;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bits::xorshift;
+
+    /// The single comparisons agree with the rules.
+    #[test]
+    fn comparisons_match_the_rules() {
+        let mut next = xorshift(0x9e6c_63d0_876a_9a47);
+        for (i, d) in ENCODINGS.iter().enumerate() {
+            let Some((m, v)) = comparison_at(i) else {
+                continue;
+            };
+            for _ in 0..512 {
+                let w = d.value | next() as u32 & !d.mask;
+                assert_eq!(w & m != v, undefined(d, w), "{} {w:#010x}", d.name);
+            }
+        }
+    }
 }

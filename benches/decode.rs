@@ -15,7 +15,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use decoderant_a64::{
-    Decoder, DecoderOptions, Formatter, Instruction, InstructionInfoFactory, decode_word,
+    Decoder, DecoderOptions, Formatter, Instruction, InstructionInfoFactory, decode_code,
+    decode_word,
 };
 
 const RUNS: usize = 7;
@@ -142,6 +143,12 @@ fn run(corpus: &str, words: &[u32]) {
         while d.can_decode() {
             d.decode_out(&mut insn);
             black_box(&insn);
+        }
+    });
+
+    time(&format!("{corpus}/decode_code"), n, || {
+        for &w in words {
+            black_box(decode_code(black_box(w), &opts));
         }
     });
 

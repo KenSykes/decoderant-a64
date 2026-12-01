@@ -63,8 +63,6 @@ pub struct Instruction {
     pub(crate) extra: u32,
     /// Whether operand decoding is supported for this encoding.
     pub(crate) has_operands: bool,
-    /// Index + 1 of the preferred alias (0: none).
-    pub(crate) alias: u8,
     /// The mnemonic suffix (`2` in `SADDL2`, `B`/`T` in `BFMLALB`/`BFMLALT`) as an
     /// index into the encoding's suffix table.
     pub(crate) suffix: u8,
@@ -82,7 +80,6 @@ impl Instruction {
         sb: 0,
         extra: 0,
         has_operands: false,
-        alias: 0,
         suffix: 0,
         features: FeatureSet::ALL,
     };
@@ -95,6 +92,16 @@ impl Default for Instruction {
 }
 
 impl Instruction {
+    /// Index + 1 of the preferred alias (0: none). Worked out when asked for, from
+    /// the word and the features: decoding does not pay for it.
+    #[cfg(any(feature = "formatter", feature = "code_asm"))]
+    pub(crate) fn preferred_alias(&self) -> u8 {
+        self.code
+            .op_code()
+            .data()
+            .map_or(0, |d| crate::alias::preferred(d, self.word, &self.features))
+    }
+
     pub fn code(&self) -> Code {
         self.code
     }

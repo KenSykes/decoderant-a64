@@ -56,6 +56,7 @@ extern crate std;
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+#[cfg(any(feature = "formatter", feature = "code_asm"))]
 mod alias;
 mod bits;
 #[cfg(feature = "code_asm")]
@@ -84,7 +85,7 @@ mod sysreg;
 mod tables;
 mod undefined;
 
-pub use decoder::{Decoder, DecoderOptions, decode_word};
+pub use decoder::{Decoder, DecoderOptions, decode_code, decode_word};
 #[cfg(feature = "encoder")]
 pub use encoder::{EncodeError, Encoder, encode};
 pub use feature_set::FeatureSet;

@@ -303,7 +303,7 @@ impl<B: CodeBuffer> CodeAssembler<B> {
                             // preferred, and the alias operands must read back.
                             let mut got = [Operand::none(); crate::MAX_OPERANDS];
                             let same = back.code() == code
-                                && back.alias as usize == k + 1
+                                && back.preferred_alias() as usize == k + 1
                                 && desc::decode_ops(ops, w, pc, &mut got)
                                     .is_some_and(|n| same_operands(&got[..n as usize], conv));
                             if same && best.is_none_or(|(c, _)| cost < c) {

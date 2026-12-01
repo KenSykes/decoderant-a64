@@ -286,9 +286,13 @@ pub fn generate(
             all
         })
         .collect();
-    let pats: Vec<(u32, u32)> = order
+    let pats: Vec<crate::dispatch::Pattern> = order
         .iter()
-        .map(|&l| (leaf_full[l].mask, leaf_full[l].value))
+        .map(|&l| crate::dispatch::Pattern {
+            mask: leaf_full[l].mask,
+            value: leaf_full[l].value,
+            conditional: leaf_cond[l].is_some(),
+        })
         .collect();
     let dispatch = crate::dispatch::build(&pats);
 
@@ -409,25 +413,50 @@ pub fn generate(
     }
     let _ = writeln!(t, "];\n");
 
-    // The dispatch: slots, then the candidate lists.
+    // The dispatch: the nodes, the slots, then the candidate lists.
+    for (name, nodes) in [
+        ("DISPATCH_ROOT", &dispatch.root),
+        ("DISPATCH_NODES", &dispatch.nodes),
+    ] {
+        let _ = writeln!(t, "pub(crate) static {name}: [u64; {}] = [", nodes.len());
+        for chunk in nodes.chunks(4) {
+            let line: Vec<String> = chunk.iter().map(|s| format!("{s:#018x}")).collect();
+            let _ = writeln!(t, "    {},", line.join(", "));
+        }
+        let _ = writeln!(
+            t,
+            "];
+"
+        );
+    }
     let _ = writeln!(
         t,
-        "pub(crate) const DISPATCH_ROOT: u32 = {:#010x};\n\n\
-         pub(crate) static DISPATCH: [u32; {}] = [",
-        dispatch.root,
+        "pub(crate) static DISPATCH: [u32; {}] = [",
         dispatch.slots.len()
     );
     for chunk in dispatch.slots.chunks(8) {
         let line: Vec<String> = chunk.iter().map(|s| format!("{s:#010x}")).collect();
         let _ = writeln!(t, "    {},", line.join(", "));
     }
-    let _ = writeln!(t, "];\n");
+    let _ = writeln!(
+        t,
+        "];
+"
+    );
     let _ = writeln!(
         t,
         "pub(crate) static CANDIDATES: [Cand; {}] = [",
         dispatch.lists.len()
     );
     for &i in &dispatch.lists {
+        let Some(i) = i else {
+            // The end of a list: it matches every word.
+            let _ = writeln!(
+                t,
+                "    Cand {{ mask: 0, value: 0, cond: NO_COND, code: Code::Invalid }},"
+            );
+            continue;
+        };
         let l = order[i];
         let _ = writeln!(
             t,
@@ -438,7 +467,11 @@ pub fn generate(
             names::code_variant(&model.leaves[l].name)
         );
     }
-    let _ = writeln!(t, "];\n");
+    let _ = writeln!(
+        t,
+        "];
+"
+    );
 
     for (i, b) in mapping.tabs.bodies.iter().enumerate() {
         let _ = writeln!(t, "static TAB_{i}: Tab = {b};");
@@ -701,7 +734,7 @@ fn operand_decoders(t: &mut String, op_text: &[Option<String>]) {
         for i in 0..ops.len() {
             let _ = writeln!(t, "    decode_step(&OPS[{i}], w, pc, out, &mut n)?;");
         }
-        let _ = writeln!(t, "    Some(n as u8)\n}}");
+        let _ = writeln!(t, "    clear_from(out, n);\n    Some(n as u8)\n}}");
     }
 }
 
