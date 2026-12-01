@@ -1117,8 +1117,8 @@ impl Instruction {
         Ok(())
     }
 
-    /// Re-encodes and brings the decode-derived state (word, preferred alias)
-    /// up to date.
+    /// Re-encodes and brings the decode-derived state (the word, which the preferred
+    /// alias comes from) up to date.
     fn refresh(&mut self) -> Result<(), EncodeError> {
         let w = encode(self, self.pc)?;
         let fresh = crate::decoder::decode_word(
@@ -1130,7 +1130,6 @@ impl Instruction {
             return Err(EncodeError::Conflict(0));
         }
         self.word = w;
-        self.alias = fresh.alias;
         // Decoding normalises operands (label targets, raw bitmask fields).
         self.ops = fresh.ops;
         self.op_count = fresh.op_count;

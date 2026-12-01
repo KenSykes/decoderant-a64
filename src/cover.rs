@@ -76,6 +76,39 @@ const fn tab_cover(t: &Tab, word: Option<u32>) -> Option<u32> {
     Some(m)
 }
 
+/// A register offset's amount table: the encoder picks the first entry with the
+/// operand's amount and with the field zero or not as an amount was written, so the
+/// field is reproduced when it is the only such entry.
+const fn amount_cover(t: &Tab, word: Option<u32>) -> Option<u32> {
+    let fixed = some!(tab_cover(t, word));
+    let (mut i, end) = match word {
+        Some(w) => {
+            let i = some!(t.entry(w));
+            (i, i + 1)
+        }
+        None => (0, t.e.len()),
+    };
+    while i < end {
+        let (bits, code) = (t.e[i].0, t.e[i].2 as usize);
+        if code >= t.nums.len() {
+            return None;
+        }
+        let mut j = 0;
+        while j < i {
+            let other = t.e[j].2 as usize;
+            if (t.e[j].0 != 0) == (bits != 0)
+                && other < t.nums.len()
+                && t.nums[other] == t.nums[code]
+            {
+                return None;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    Some(fixed)
+}
+
 const fn sel_cover(k: RegSel, word: Option<u32>) -> Option<u32> {
     match k {
         RegSel::Fixed(_) => Some(0),
@@ -194,7 +227,8 @@ const fn op_cover(op: &Op, word: Option<u32>) -> Option<u32> {
                     let amount = match amount {
                         Amount::None | Amount::Fixed(_) => 0,
                         Amount::OnBit(f, _) if f.width() == 1 => f.mask(),
-                        Amount::OnBit(..) | Amount::Tab(_) => return None,
+                        Amount::Tab(t) => some!(amount_cover(t, word)),
+                        Amount::OnBit(..) => return None,
                     };
                     f.mask() | some!(sel_cover(k, word)) | ext | amount
                 }

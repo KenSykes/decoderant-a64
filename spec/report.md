@@ -6,7 +6,7 @@
 
 4429 A64 encodings, 5219 decode-tree nodes, 581 condition expressions, 408 features, 1689 mnemonics, 3218 system registers and operations.
 
-Decode dispatch: 25892 slots, 5168 candidate entries; over all words, 1.59 tables and 0.82 candidates on average, at most 3 candidates.
+Decode dispatch: 85044 slots, 9089 candidate entries; over all words, 2.00 tables and 0.53 candidates on average, at most 3 candidates.
 
 | Group | Encodings | With operand support |
 |---|---|---|

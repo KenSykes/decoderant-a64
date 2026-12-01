@@ -32,6 +32,7 @@ const _: () = assert!(
         && Register::ZA as usize == PN0 + 16
         && Register::WZR as usize == W0 + 31
         && Register::SP as usize == X0 + 32
+        && Register::WSP as usize == W0 + 32
 );
 
 /// The class of a register.
@@ -76,12 +77,13 @@ impl Register {
 
     /// `Wn`, or `WSP` for 31.
     pub fn w_or_sp(n: u32) -> Register {
-        if n >= 31 { Register::WSP } else { Self::w(n) }
+        // `WSP` follows `WZR`. Without a branch: the decoder cannot predict which.
+        Self::at(W0 + n.min(31) as usize + usize::from(n >= 31))
     }
 
     /// `Xn`, or `SP` for 31.
     pub fn x_or_sp(n: u32) -> Register {
-        if n >= 31 { Register::SP } else { Self::x(n) }
+        Self::at(X0 + n.min(31) as usize + usize::from(n >= 31))
     }
 
     pub fn b(n: u32) -> Register {

@@ -214,18 +214,48 @@ keeps the suffix and the encoder sets its bits when no operand does.
 
 ## Decoder speed
 
-The decoder does not walk the decode tree. The generator emits a dispatch
-(`gen/src/dispatch.rs`): tables indexed by fields of the word, ending in short
-candidate lists kept in decode-tree order, so the first candidate whose fixed bits and
-path conditions match is the tree's answer. Conditions are compiled to Rust functions
-(`src/generated/conds.rs`). Operands are decoded by a generated function per distinct
-operand list (`DECODE_OPS`), which calls the `#[inline(always)]` descriptor code
-(`decode_step` in `src/desc.rs`) on constant descriptors, so field extraction and
-table lookups fold to straight-line code; `decode_ops` interprets the same lists for
-aliases and the tests, which check the two agree. Decoding re-encodes to find don't-care bits only where the
-operands may not reproduce every variable bit (`src/cover.rs`). The tree and the
-expression table are still generated, for the unit tests, which check the dispatch
-and the compiled conditions against them. `benches/decode.rs` measures throughput.
+Every word is 32 bits, so what limits the decoder is not finding instructions but
+branches the processor cannot predict: the next word's encoding is close to random,
+and a mispredicted branch costs more than the work around it. The decoder is shaped
+to have as few as possible that depend on the word. Measure a change on real code
+(`code/decode` in `benches/decode.rs`): predictable corpora hide mispredictions.
+
+**Classification** does not walk the decode tree. The generator emits a dispatch
+(`gen/src/dispatch.rs`): bits 31:21 of the word index a root table of node
+descriptors, and each descriptor gathers two further fields (chosen per root entry;
+two rotations and masks) into the index of a second table. Its slot names a list of
+candidates kept in decode-tree order, so the first whose fixed bits and path
+conditions match is the tree's answer; each list ends with one that matches every
+word. On ARM64 program code 99% of words take exactly these two tables and 99.8%
+match the first candidate. The rest, mostly crowded SIMD and system space, go through
+further nodes or scan on. The fields are not the architecture's decode groups: the
+generator searches all pairs for the one that leaves the fewest candidates behind the
+first, against the size of the table.
+
+**The rest of decoding** takes one constant entry per encoding (`HOT` in
+`src/decoder.rs`): the operand decoder, the decode-time UNDEFINED rule as a single
+mask and value where it is one, and flags for the uncommon work (rules needing more,
+mnemonic suffixes, don't-care bits). Preferred aliases are worked out by whoever
+asks, not by the decoder. Conditions are compiled to Rust functions
+(`src/generated/conds.rs`).
+
+**Operands** are decoded by a generated function per distinct operand list
+(`DECODE_OPS`), which calls the `#[inline(always)]` descriptor code (`decode_step` in
+`src/desc.rs`) on constant descriptors, so field extraction and table lookups fold to
+straight-line code; keep branches on register numbers out of it. `decode_ops`
+interprets the same lists for aliases and the tests, which check the two agree. The
+call to the function is the one branch per instruction that cannot be predicted. A
+data-driven decoder without it, filling operand slots from per-encoding descriptors,
+was measured and is slower. `Decoder` classifies the following word before the call,
+so that recovering from the misprediction waits for two loads rather than for
+classification. Decoding re-encodes to find don't-care bits only where the operands
+may not reproduce every variable bit (`src/cover.rs`).
+
+`decode_code` stops after classification and the validity checks, calling an operand
+decoder (into slots it discards) only for the lists that have reserved values.
+
+The decode tree and the expression table are still generated, for the unit tests,
+which check the dispatch and the compiled conditions against them.
 
 ## Verification
 

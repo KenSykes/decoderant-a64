@@ -20,8 +20,16 @@ pub(crate) struct AliasData {
     pub mnemonic: Mnemonic,
     pub template: &'static str,
     /// When the alias applies (the spec's alias condition).
+    #[cfg_attr(
+        not(any(feature = "formatter", feature = "code_asm")),
+        allow(dead_code)
+    )]
     pub cond: u16,
     /// When the alias is the preferred disassembly.
+    #[cfg_attr(
+        not(any(feature = "formatter", feature = "code_asm")),
+        allow(dead_code)
+    )]
     pub preferred: u16,
     /// Field values the alias condition pins (`Rn == 11111` for `MOV`), as (mask,
     /// value): the assembler starts from them.
@@ -74,7 +82,8 @@ pub(crate) struct Node {
 }
 
 /// A decode-dispatch candidate: an encoding's fixed bits and the conjunction of
-/// its path conditions.
+/// its path conditions. A list ends with a candidate for `Code::Invalid` that every
+/// word matches.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Cand {
     pub mask: u32,
@@ -83,7 +92,9 @@ pub(crate) struct Cand {
     pub code: Code,
 }
 
-/// Dispatch slots (`DISPATCH`): a list of candidates in `CANDIDATES`, tried in
-/// order (`LIST | len << 20 | start`), or a node indexing further slots by a field
-/// of the word (`lsb << 24 | width << 20 | base`).
-pub(crate) const SLOT_LIST: u32 = 1 << 31;
+/// Dispatch slots (`DISPATCH`): the start in `CANDIDATES` of a list tried in order,
+/// or, with this bit, the index in `DISPATCH_NODES` of a node indexing further slots.
+pub(crate) const SLOT_NODE: u32 = 1 << 31;
+
+/// The word's field that indexes `ROOT` (`DISPATCH_ROOT`).
+pub(crate) const ROOT_LSB: u32 = 21;

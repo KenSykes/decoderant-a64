@@ -1092,8 +1092,24 @@ pub(crate) fn decode_ops(
 /// generator emits for each distinct list (`DECODE_OPS`, by encoding).
 pub(crate) type OpsFn = fn(u32, u64, &mut [Operand; MAX_OPERANDS]) -> Option<u8>;
 
+/// The operand slots an [`OpsFn`] that succeeds leaves written: those it decodes
+/// into, and `Operand::NONE` in the rest below this. Most lists are shorter, so
+/// that reusing an instruction clears slots without a branch on how many.
+pub(crate) const CLEARED_SLOTS: usize = 4;
+
+/// Sets the slots from `n` up to [`CLEARED_SLOTS`] to `Operand::NONE`. Inlined where
+/// `n` is constant.
+#[inline(always)]
+pub(crate) fn clear_from(out: &mut [Operand; MAX_OPERANDS], mut n: usize) {
+    while n < CLEARED_SLOTS {
+        out[n] = Operand::NONE;
+        n += 1;
+    }
+}
+
 /// The [`OpsFn`] of encodings without operands.
-pub(crate) fn no_ops(_: u32, _: u64, _: &mut [Operand; MAX_OPERANDS]) -> Option<u8> {
+pub(crate) fn no_ops(_: u32, _: u64, out: &mut [Operand; MAX_OPERANDS]) -> Option<u8> {
+    clear_from(out, 0);
     Some(0)
 }
 
@@ -1115,6 +1131,136 @@ pub(crate) fn decode_step(
     out[*n] = decode_op::<true>(op, word, pc)?;
     *n += 1;
     Some(())
+}
+
+/// Whether every value of the table's field has an entry.
+const fn tab_total(t: &Tab) -> bool {
+    let width = t.f.width();
+    if width > 8 {
+        return false;
+    }
+    let mut v = 0u32;
+    while v < 1 << width {
+        let mut i = 0;
+        while i < t.e.len() && v & t.e[i].1 != t.e[i].0 {
+            i += 1;
+        }
+        if i == t.e.len() {
+            return false;
+        }
+        v += 1;
+    }
+    true
+}
+
+const fn sel_total(k: RegSel) -> bool {
+    match k {
+        RegSel::Fixed(_) => true,
+        RegSel::Tab(t) => tab_total(t),
+    }
+}
+
+/// Whether every value of a number table's field has a number.
+const fn nums_total(t: &Tab) -> bool {
+    let mut i = 0;
+    while i < t.e.len() {
+        if t.e[i].2 as usize >= t.nums.len() {
+            return false;
+        }
+        i += 1;
+    }
+    tab_total(t)
+}
+
+const fn imm_total(i: Imm) -> bool {
+    if let Imm::Tab(t) = i {
+        return nums_total(t);
+    }
+    matches!(
+        i,
+        Imm::Const(_)
+            | Imm::U(..)
+            | Imm::S(..)
+            | Imm::SMul(..)
+            | Imm::Add(..)
+            | Imm::Rsub(..)
+            | Imm::NegU(..)
+    )
+}
+
+/// Whether the entry decodes every word. `false` when unsure: only the shapes listed
+/// here are known to (`decode_op` is what says which values are reserved).
+const fn op_total(op: &Op) -> bool {
+    match *op {
+        Op::Reg(_, k, _) => sel_total(k),
+        Op::RegFixed(_)
+        | Op::RegPair(..)
+        | Op::Lit(_)
+        | Op::Cond(..)
+        | Op::SysReg(_)
+        | Op::SysOperation(_)
+        | Op::Cr(_)
+        | Op::Name(..)
+        | Op::RegWb(..) => true,
+        Op::Imm(i, s) => {
+            imm_total(i)
+                && match s {
+                    ImmShift::None => true,
+                    ImmShift::Lsl(a) | ImmShift::Msl(a) => imm_total(a),
+                }
+        }
+        Op::Label(i, _) => imm_total(i),
+        Op::Shifted(_, k, t, _) => sel_total(k) && tab_total(t),
+        Op::Mem(ref m) => {
+            matches!(m.arr, Arr::Fixed(_))
+                && match m.off {
+                    MemOff::None | MemOff::OptReg(..) => true,
+                    MemOff::Imm(i) => imm_total(i),
+                    MemOff::Reg { k, ext, amount, .. } => {
+                        sel_total(k)
+                            && match ext {
+                                Some(t) => tab_total(t),
+                                None => true,
+                            }
+                            && match amount {
+                                Amount::Tab(t) => nums_total(t),
+                                _ => true,
+                            }
+                    }
+                }
+                && match m.post {
+                    Post::Imm(i) => imm_total(i),
+                    Post::None | Post::Reg(_) => true,
+                }
+        }
+        Op::Opt(inner, ..) | Op::Braced(inner) => op_total(inner),
+        _ => false,
+    }
+}
+
+/// Whether the list decodes every word: no operand field of it has a reserved value.
+/// `false` when unsure.
+pub(crate) const fn always_decodes(ops: &[Op]) -> bool {
+    let mut i = 0;
+    while i < ops.len() {
+        if !op_total(&ops[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether the list has a mnemonic suffix (usable in constants).
+pub(crate) const fn has_suffix(ops: &[Op]) -> bool {
+    let mut i = 0;
+    while i < ops.len() {
+        if matches!(ops[i], Op::Suffix(_)) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The mnemonic suffix table of an encoding (`2` in `SADDL2`, `B`/`T` in

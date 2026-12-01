@@ -6,6 +6,18 @@ All notable changes to this crate are documented here. The format follows
 
 ## [Unreleased]
 
+- Decoding is about 1.6× faster on real code (15.8 → 9.7 ns per instruction on ARM64
+  Windows binaries, AMD Zen 5): a decode dispatch that classifies almost every word
+  with two table lookups and one comparison, fewer branches that depend on the word,
+  preferred aliases worked out when formatting rather than when decoding, no
+  re-encoding of register-offset loads and stores, and `Decoder` classifying one
+  word ahead. `decode_word`, which cannot look ahead, is about 1.2× faster.
+- Added `decode_code`: a word's `Code` without its operands, about 4× as fast as a
+  full decode was (3.6 ns per instruction).
+- Formatting takes a few nanoseconds longer per instruction, now that it chooses the
+  alias.
+- Binaries that use the decoder are about 14% larger.
+
 ## [0.1.2]
 
 - Decoding is about 30% faster on real code (39 → 28 ns per instruction on Windows

@@ -2,13 +2,15 @@
 //! decodes its operands.
 
 use crate::cond::{Ctx, holds};
-use crate::desc::operand_count;
+use crate::desc::{CLEARED_SLOTS, OpsFn, always_decodes, has_suffix, no_ops, operand_count};
 use crate::feature_set::FeatureSet;
-use crate::generated::Code;
-use crate::generated::tables::{CANDIDATES, DECODE_OPS, DISPATCH, DISPATCH_ROOT, ENCODINGS};
+use crate::generated::tables::{
+    CANDIDATES, DECODE_OPS, DISPATCH, DISPATCH_NODES, DISPATCH_ROOT, ENCODINGS,
+};
+use crate::generated::{CODE_COUNT, Code};
 use crate::instruction::{Instruction, MAX_OPERANDS};
 use crate::operand::Operand;
-use crate::tables::{NO_COND, SLOT_LIST};
+use crate::tables::{NO_COND, ROOT_LSB, SLOT_NODE};
 
 /// Decoder options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -26,26 +28,35 @@ impl DecoderOptions {
     }
 }
 
+/// The slot a node (`gen/src/dispatch.rs`) gives `word`: two fields of the word,
+/// each brought down by a rotation, over the node's base.
+#[inline(always)]
+fn slot(node: u64, word: u32) -> u32 {
+    let (r1, r2) = (node as u32, (node >> 5) as u32);
+    let (m1, m2) = ((node >> 10) as u32 & 0xffff, (node >> 26) as u32 & 0xffff);
+    let index = (word.rotate_right(r1) & m1) | (word.rotate_right(r2) & m2);
+    DISPATCH[(node >> 42) as usize + index as usize]
+}
+
 /// The encoding `word` belongs to, without decoding operands: the first encoding,
 /// in decode-tree order, whose fixed bits match and whose path conditions hold. The
 /// dispatch narrows the encodings down to those whose fixed bits allow the word's
 /// value of a few fields (see `gen/src/dispatch.rs`).
-#[inline]
+#[inline(always)]
 pub(crate) fn classify(word: u32, features: &FeatureSet) -> Code {
-    let mut s = DISPATCH_ROOT;
-    while s & SLOT_LIST == 0 {
-        let (lsb, width) = (s >> 24, s >> 20 & 15);
-        s = DISPATCH[(s & 0xf_ffff) as usize + (word >> lsb & ((1 << width) - 1)) as usize];
+    let mut s = slot(DISPATCH_ROOT[(word >> ROOT_LSB) as usize], word);
+    while s & SLOT_NODE != 0 {
+        s = slot(DISPATCH_NODES[(s ^ SLOT_NODE) as usize], word);
     }
-    let start = (s & 0xf_ffff) as usize;
-    let len = (s >> 20 & 0x7ff) as usize;
-    let cx = Ctx { word, features };
-    for c in &CANDIDATES[start..start + len] {
-        if word & c.mask == c.value && (c.cond == NO_COND || holds(c.cond, &cx)) {
+    let mut i = s as usize;
+    loop {
+        let c = &CANDIDATES[i];
+        if word & c.mask == c.value && (c.cond == NO_COND || holds(c.cond, &Ctx { word, features }))
+        {
             return c.code;
         }
+        i += 1;
     }
-    Code::Invalid
 }
 
 /// The decode tree walk the dispatch replaces: the reference for the tests.
@@ -105,98 +116,220 @@ const _: () = {
 /// Encodings whose operands reproduce every variable bit of any word, so that
 /// decoding has no don't-care bits to look for.
 #[cfg(feature = "encoder")]
-static NO_DONT_CARE: [bool; crate::generated::CODE_COUNT - 1] = {
-    let mut t = [false; crate::generated::CODE_COUNT - 1];
+static NO_DONT_CARE: [bool; CODE_COUNT - 1] = {
+    let mut t = [false; CODE_COUNT - 1];
     let mut i = 0;
     while i < t.len() {
         let d = &ENCODINGS[i];
         if let Some(ops) = d.ops
             && let Some(c) = crate::cover::cover(ops, None)
         {
-            t[i] = d.mask | d.sb_mask | crate::undefined::pinned(d).0 | c == u32::MAX;
+            t[i] = d.mask | d.sb_mask | crate::undefined::pinned_at(i).0 | c == u32::MAX;
         }
         i += 1;
     }
     t
 };
 
+/// What decoding needs of an encoding, gathered so that the common case is one entry
+/// and a few well-predicted branches. [`ENCODINGS`] has the rest.
+#[derive(Clone, Copy)]
+struct Hot {
+    /// The operand decoder (`DECODE_OPS`).
+    ops: OpsFn,
+    sb_mask: u32,
+    /// A word is UNDEFINED unless `word & mask == value`.
+    mask: u32,
+    value: u32,
+    flags: u8,
+}
+
+/// Flags of [`Hot`].
+const HAS_OPERANDS: u8 = 1;
+/// The UNDEFINED rule needs [`crate::undefined::undefined_at`].
+const RULE: u8 = 2;
+/// The encoding has a mnemonic suffix.
+const SUFFIX: u8 = 4;
+/// Some words may have don't-care bits.
+const DONT_CARE: u8 = 8;
+/// Some operand field may have reserved values.
+const RESERVED: u8 = 16;
+
+static HOT: [Hot; CODE_COUNT - 1] = {
+    let mut t = [Hot {
+        ops: no_ops as OpsFn,
+        sb_mask: 0,
+        mask: 0,
+        value: 0,
+        flags: 0,
+    }; CODE_COUNT - 1];
+    let mut i = 0;
+    while i < t.len() {
+        let d = &ENCODINGS[i];
+        let mut flags = 0;
+        let (mask, value) = match crate::undefined::comparison_at(i) {
+            Some(c) => c,
+            None => {
+                flags |= RULE;
+                (0, 0)
+            }
+        };
+        if let Some(ops) = d.ops {
+            flags |= HAS_OPERANDS;
+            if has_suffix(ops) {
+                flags |= SUFFIX;
+            }
+            if !always_decodes(ops) {
+                flags |= RESERVED;
+            }
+        }
+        #[cfg(feature = "encoder")]
+        if d.ops.is_some() && !NO_DONT_CARE[i] {
+            flags |= DONT_CARE;
+        }
+        t[i] = Hot {
+            ops: DECODE_OPS[i],
+            sb_mask: d.sb_mask,
+            mask,
+            value,
+            flags,
+        };
+        i += 1;
+    }
+    t
+};
+
+/// The encoding of `word`, without decoding its operands: the same as
+/// `decode_word(word, pc, options).code()`, several times as fast. For callers that
+/// only classify words, or that need the operands of few of them.
+///
+/// ```
+/// use decoderant_a64::{Code, DecoderOptions, decode_code};
+///
+/// let options = DecoderOptions::default();
+/// assert_eq!(decode_code(0xd65f_03c0, &options), Code::Ret_64R_branch_reg);
+/// assert_eq!(decode_code(0xffff_ffff, &options), Code::Invalid);
+/// ```
+pub fn decode_code(word: u32, options: &DecoderOptions) -> Code {
+    let code = classify(word, &options.features);
+    let Some(i) = (code as usize).checked_sub(1) else {
+        return code;
+    };
+    let h = &HOT[i];
+    if word & h.mask != h.value
+        || (h.flags & RULE != 0 && crate::undefined::undefined_at(i, word))
+        || (h.flags & RESERVED != 0 && reserved(h.ops, word))
+    {
+        return Code::Invalid;
+    }
+    code
+}
+
+/// Whether an operand field of `word` holds a reserved value: the operand decoder
+/// says, into slots that are thrown away.
+#[inline(never)]
+fn reserved(ops: OpsFn, word: u32) -> bool {
+    ops(word, 0, &mut [Operand::NONE; MAX_OPERANDS]).is_none()
+}
+
 /// Decodes one word.
 pub fn decode_word(word: u32, pc: u64, options: &DecoderOptions) -> Instruction {
     let mut insn = Instruction::EMPTY;
-    decode_reusing(&mut insn, word, pc, options);
+    let code = classify(word, &options.features);
+    let ops = match (code as usize).checked_sub(1) {
+        Some(i) => HOT[i].ops,
+        None => no_ops,
+    };
+    decode_reusing(&mut insn, word, code, ops, pc, options);
     insn
 }
 
-/// Decodes `word` into `insn`, which is any instruction whose operand slots from
+/// Decodes `word`, which [`classify`] gives `code`, into `insn`, which is any instruction whose operand slots from
 /// `op_count` on are `Operand::NONE`. Only the fields decoding sets are rewritten,
-/// and the operand slots the previous instruction used are cleared afterwards,
-/// rather than writing all of the few hundred bytes of an `Instruction` each time.
-#[inline]
-fn decode_reusing(insn: &mut Instruction, word: u32, pc: u64, options: &DecoderOptions) {
+/// and only the operand slots that were or are in use, rather than all of the few
+/// hundred bytes of an `Instruction` each time.
+///
+/// Apart from the operand decoder's call, no branch here depends much on the word.
+#[inline(always)]
+fn decode_reusing(
+    insn: &mut Instruction,
+    word: u32,
+    code: Code,
+    ops: OpsFn,
+    pc: u64,
+    options: &DecoderOptions,
+) {
     let prev = insn.op_count as usize;
-    insn.code = Code::Invalid;
     insn.pc = pc;
     insn.word = word;
-    insn.op_count = 0;
-    insn.sb = 0;
     insn.extra = 0;
-    insn.has_operands = false;
-    insn.alias = 0;
     insn.suffix = 0;
     insn.features = options.features;
-    decode_into(insn, options);
-    let n = insn.op_count as usize;
-    if n < prev {
-        insn.ops[n..prev].fill(Operand::NONE);
+
+    if code == Code::Invalid {
+        return invalid(insn, prev);
+    }
+    let i = code as usize - 1;
+    let h = &HOT[i];
+    if word & h.mask != h.value || (h.flags & RULE != 0 && crate::undefined::undefined_at(i, word))
+    {
+        return invalid(insn, prev);
+    }
+    // A reserved operand value: UNALLOCATED (without the operands decoded so far).
+    let Some(n) = ops(word, pc, &mut insn.ops) else {
+        return invalid(insn, MAX_OPERANDS);
+    };
+    // The operand decoder cleared the other slots below `CLEARED_SLOTS`.
+    if prev > CLEARED_SLOTS {
+        clear(insn, (n as usize).max(CLEARED_SLOTS), prev);
+    }
+    insn.code = code;
+    insn.op_count = n;
+    insn.has_operands = h.flags & HAS_OPERANDS != 0;
+    insn.sb = word & h.sb_mask;
+    if h.flags & (SUFFIX | DONT_CARE) != 0 {
+        suffix_and_dont_care(insn, i);
     }
 }
 
-/// Decodes `insn` (from [`Instruction::invalid`]) in place: an `Instruction` is a
-/// few hundred bytes, so each caller writes it once rather than building and
-/// copying it.
-#[inline]
-fn decode_into(insn: &mut Instruction, options: &DecoderOptions) {
-    let (word, pc) = (insn.word, insn.pc);
-    let code = classify(word, &options.features);
-    if code == Code::Invalid {
-        return;
+/// Clears the operand slots from `from` up to `to`.
+fn clear(insn: &mut Instruction, from: usize, to: usize) {
+    if from < to {
+        insn.ops[from..to].fill(Operand::NONE);
     }
-    let i = code as usize - 1;
-    let d = &ENCODINGS[i];
-    if crate::undefined::undefined_at(i, word) {
-        return;
-    }
-    if d.ops.is_some() {
-        match DECODE_OPS[i](word, pc, &mut insn.ops) {
-            Some(n) => {
-                insn.op_count = n;
-                insn.has_operands = true;
-            }
-            // A reserved operand value: UNALLOCATED (without the operands decoded
-            // so far).
-            None => {
-                insn.ops = [Operand::NONE; MAX_OPERANDS];
-                return;
-            }
-        }
-    }
-    insn.code = code;
-    insn.sb = word & d.sb_mask;
-    insn.suffix = crate::desc::suffix_code_at(i, word);
+}
+
+/// Makes `insn` invalid, its first `used` operand slots being the ones to clear.
+#[inline(never)]
+fn invalid(insn: &mut Instruction, used: usize) {
+    clear(insn, 0, used);
+    insn.code = Code::Invalid;
+    insn.op_count = 0;
+    insn.has_operands = false;
+    insn.sb = 0;
+}
+
+/// The rest of decoding for the encodings that have a mnemonic suffix or may have
+/// don't-care bits.
+#[inline(never)]
+fn suffix_and_dont_care(insn: &mut Instruction, i: usize) {
+    insn.suffix = crate::desc::suffix_code_at(i, insn.word);
     #[cfg(feature = "encoder")]
-    if let Some(ops) = d.ops {
+    if HOT[i].flags & DONT_CARE != 0 {
+        let d = &ENCODINGS[i];
+        let Some(ops) = d.ops else { return };
         // Bits the operands do not reproduce are don't-care bits. Re-encoding finds
         // them; where the operands certainly reproduce every variable bit there are
         // none.
+        let word = insn.word;
         let (pm, pv) = crate::undefined::pinned_at(i);
         let fixed = d.mask | d.sb_mask | pm;
-        if !NO_DONT_CARE[i]
-            && crate::cover::cover(ops, Some(word)).is_none_or(|c| fixed | c != u32::MAX)
+        if crate::cover::cover(ops, Some(word)).is_none_or(|c| fixed | c != u32::MAX)
             && let Ok(w) = crate::encoder::encode_ops(
                 ops,
                 insn.operands(),
                 insn.suffix,
-                pc,
+                insn.pc,
                 d.value | insn.sb | pv,
                 fixed,
             )
@@ -204,7 +337,6 @@ fn decode_into(insn: &mut Instruction, options: &DecoderOptions) {
             insn.extra = (word ^ w) & !fixed;
         }
     }
-    insn.alias = crate::alias::preferred(d, word, &options.features);
 }
 
 /// Decodes little-endian A64 code from a byte slice, in the manner of
@@ -215,6 +347,13 @@ pub struct Decoder<'a> {
     pos: usize,
     pc: u64,
     options: DecoderOptions,
+    /// A position and the encoding of the word there, found a call early.
+    ///
+    /// The processor cannot predict which operand decoder a word needs, and can
+    /// only recover once it knows. With the word already classified that takes two
+    /// loads rather than the whole of [`classify`], whose work for the following
+    /// word meanwhile overlaps the current one's.
+    ahead: (usize, Code, OpsFn),
 }
 
 impl<'a> Decoder<'a> {
@@ -225,6 +364,7 @@ impl<'a> Decoder<'a> {
             pos: 0,
             pc,
             options,
+            ahead: (usize::MAX, Code::Invalid, no_ops),
         }
     }
 
@@ -265,16 +405,42 @@ impl<'a> Decoder<'a> {
 
     /// [`decode`](Self::decode) into an existing instruction.
     pub fn decode_out(&mut self, insn: &mut Instruction) {
-        let Some(b) = self.data.get(self.pos..self.pos + 4) else {
+        let Some(word) = self.word_at(self.pos) else {
             *insn = Instruction::EMPTY;
             insn.pc = self.pc;
             insn.features = self.options.features;
             return;
         };
-        let word = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        decode_reusing(insn, word, self.pc, &self.options);
+        let (pos, features) = (self.pos, &self.options.features);
+        let look = |w| {
+            let c = classify(w, features);
+            (
+                c,
+                match (c as usize).checked_sub(1) {
+                    Some(i) => HOT[i].ops,
+                    None => no_ops,
+                },
+            )
+        };
+        let (code, ops) = if self.ahead.0 == pos {
+            (self.ahead.1, self.ahead.2)
+        } else {
+            look(word)
+        };
+        if let Some(next) = self.word_at(pos + 4) {
+            let (c, o) = look(next);
+            self.ahead = (pos + 4, c, o);
+        }
+        decode_reusing(insn, word, code, ops, self.pc, &self.options);
         self.pos += 4;
         self.pc = self.pc.wrapping_add(4);
+    }
+
+    /// The word at byte position `pos`, if all of it is there.
+    #[inline]
+    fn word_at(&self, pos: usize) -> Option<u32> {
+        let b = self.data.get(pos..)?.first_chunk::<4>()?;
+        Some(u32::from_le_bytes(*b))
     }
 }
 
@@ -345,6 +511,74 @@ mod tests {
                     assert_eq!(a[..n], b[..n], "{} {w:#010x}", d.name);
                 }
             }
+        }
+    }
+
+    /// `decode_code` gives the code `decode_word` does, and the lists it takes to
+    /// decode every word do.
+    #[test]
+    fn decode_code_matches_decode_word() {
+        let mut next = xorshift(0x2127_599b_f432_5c37);
+        let some = FeatureSet::ALL
+            .without(Feature::PAuth)
+            .without(Feature::SVE);
+        for features in [FeatureSet::ALL, FeatureSet::EMPTY, some] {
+            let options = DecoderOptions::with_features(features);
+            let check = |w: u32| {
+                assert_eq!(
+                    decode_code(w, &options),
+                    decode_word(w, 0, &options).code(),
+                    "{w:#010x}"
+                );
+            };
+            for _ in 0..200_000 {
+                check(next() as u32);
+            }
+            for d in &ENCODINGS {
+                for _ in 0..64 {
+                    check(d.value | next() as u32 & !d.mask);
+                }
+            }
+        }
+        for d in &ENCODINGS {
+            let Some(ops) = d.ops else { continue };
+            if !crate::desc::always_decodes(ops) {
+                continue;
+            }
+            for _ in 0..512 {
+                let w = d.value | next() as u32 & !d.mask;
+                let mut out = [Operand::NONE; MAX_OPERANDS];
+                let decoded = crate::desc::decode_ops(ops, w, 0, &mut out);
+                assert!(decoded.is_some(), "{} {w:#010x}", d.name);
+            }
+        }
+    }
+
+    /// A `Decoder` gives what `decode_word` does, also after it is moved: the word it
+    /// classified ahead is only used at its own position.
+    #[test]
+    fn decoder_matches_decode_word() {
+        let mut next = xorshift(0x6a09_e667_f3bc_c909);
+        let mut data = [0u8; 1024];
+        for b in data.as_chunks_mut::<4>().0 {
+            let d = &ENCODINGS[next() as usize % ENCODINGS.len()];
+            b.copy_from_slice(&(d.value | next() as u32 & !d.mask).to_le_bytes());
+        }
+        let options = DecoderOptions::default();
+        let mut d = Decoder::new(&data, 0, options);
+        let mut insn = Instruction::default();
+        for _ in 0..20_000 {
+            // Mostly onwards; sometimes elsewhere, also to a position between words.
+            if !d.can_decode() || next().is_multiple_of(8) {
+                d.set_position(next() as usize % data.len());
+            }
+            if !d.can_decode() {
+                continue;
+            }
+            let (pos, pc) = (d.position(), d.pc());
+            let word = u32::from_le_bytes(*data[pos..].first_chunk().unwrap());
+            d.decode_out(&mut insn);
+            assert_eq!(insn, decode_word(word, pc, &options), "{word:#010x}");
         }
     }
 
